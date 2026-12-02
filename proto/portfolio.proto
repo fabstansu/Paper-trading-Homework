@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package portfolio;
+
+// Servizio interno esposto dal microservizio Portfolio e invocato da Orders
+service PortfolioService {
+  // Esegue in modo atomico la verifica e l'aggiornamento di saldo liquido e quantità azioni
+  rpc ExecuteTrade (TradeRequest) returns (TradeResponse);
+}
+
+message TradeRequest {
+  string order_id = 1;     // Chiave di idempotenza per gestire i retry senza doppi addebiti/accrediti
+  string email = 2;        // Identificativo univoco dell'utente
+  string symbol = 3;       // Ticker dell'asset (es. "AAPL", "MSFT")
+  string side = 4;         // Direzione dell'operazione: "BUY" oppure "SELL"
+  int32 quantity = 5;      // Numero di azioni da acquistare o vendere
+  double unit_price = 6;   // Prezzo unitario ottenuto da market_data al momento dell'ordine
+}
+
+message TradeResponse {
+  int32 status = 1;            // 0 = successo, 1 = errore applicativo (es. fondi o azioni insufficienti)
+  string message = 2;          // Messaggio descrittivo dell'esito dell'operazione
+  double new_cash_balance = 3; // Saldo liquido aggiornato dopo la transazione
+  int32 new_quantity = 4;      // Nuova quantità posseduta per il symbol specificato
+}
