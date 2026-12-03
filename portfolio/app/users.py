@@ -1,10 +1,11 @@
 import time
-
+import logging
 import httpx
-from fastapi import HTTPException, logger
+from fastapi import HTTPException
 
 from app.config import PAUSE, USERS_ATTEMPTS, USERS_TIMEOUT, USERS_URL
 
+logger = logging.getLogger("portfolio")
 
 def verify_user_exists(email: str) -> None:
     """Chiama il servizio users con timeout e retry per verificare che l'utente effettivamente esista"""

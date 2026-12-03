@@ -8,7 +8,6 @@ from app.config import ATTEMPTS, PAUSE, TIMEOUT, USERS_URL
 
 logger = logging.getLogger("orders")
 
-
 def verify_user_exists(email: str) -> None:
     """Chiama il servizio users con timeout e retry per verificare che l'utente esista."""
     url = f"{USERS_URL}/users/{email.lower()}"
