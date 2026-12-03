@@ -26,7 +26,7 @@ class PortfolioServicer(portfolio_pb2_grpc.PortfolioServiceServicer):
         sym = request.symbol.upper().strip()
         side = request.side.upper().strip()
 
-        # 1. Verifica che l'utente esista su users (fuori dalla transazione DB)
+        #Verifica che l'utente esista su users
         try:
             verify_user_exists(clean_email)
         except HTTPException as exc:
@@ -41,7 +41,7 @@ class PortfolioServicer(portfolio_pb2_grpc.PortfolioServiceServicer):
 
         with SessionLocal() as session:
             try:
-                # 2. Controllo veloce idempotenza
+                #Controllo veloce idempotenza
                 existing = session.get(ProcessedOrder, request.order_id)
                 if existing is not None:
                     return portfolio_pb2.TradeResponse(

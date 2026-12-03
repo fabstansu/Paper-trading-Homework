@@ -18,8 +18,8 @@ def ensure_no_portfolio(email: str) -> None:
         try:
             response = httpx.get(url, timeout=TIMEOUT)
             if response.status_code == 404:
-                return  # nessun portafoglio aperto -> si può procedere
-            if response.status_code == 200:
+                return  #nessun portfolio aperto = si può procedere all'eliminazione dell'utente
+            if response.status_code == 200: #ha trovato un portgfolio aperto = non posso eliminare l'utente
                 raise HTTPException(
                     status_code=409,
                     detail="cannot delete user with active portfolio",

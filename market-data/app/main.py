@@ -67,7 +67,7 @@ def fetch_and_store_candles(symbol: str, session: Session, period: str = "45d") 
 def health():
     return {"status": "ok"}
 
-
+#aggiunge un simbolo alla watchlist dell'utente, scaricando le candele giornaliere degli ultimi 45 giorni se non sono già presenti in cache.
 @app.post("/watchlist", response_model=WatchlistOut, status_code=201)
 def add_to_watchlist(data: WatchlistIn, session: Session = Depends(get_session)):
     email = data.email.lower()
@@ -87,7 +87,7 @@ def add_to_watchlist(data: WatchlistIn, session: Session = Depends(get_session))
     session.refresh(item)
     return item
 
-
+#controllo che l'utente esiste prima di ritornare la lista.
 @app.get("/watchlist/{email}", response_model=list[WatchlistOut])
 def get_watchlist(email: str, session: Session = Depends(get_session)):
     clean_email = email.lower()
@@ -99,7 +99,8 @@ def get_watchlist(email: str, session: Session = Depends(get_session)):
     )
     return session.scalars(stmt).all()
 
-
+#non controllo che l'utente esiste prima di rimuovere il simbolo dalla watchlist, perché non è necessario: 
+#se l'utente non esiste, non ci sarà alcun simbolo da rimuovere.
 @app.delete("/watchlist/{email}/{symbol}", status_code=204)
 def remove_from_watchlist(email: str, symbol: str, session: Session = Depends(get_session)):
     item = session.get(WatchlistItem, (email.lower(), symbol.upper().strip()))
@@ -109,6 +110,8 @@ def remove_from_watchlist(email: str, symbol: str, session: Session = Depends(ge
     session.commit()
 
 
+#ritorna l'ultima candela giornaliera disponibile per il simbolo richiesto. Se non è presente in cache, la scarica al volo.
+#questo è vantaggioso dato che così faccio meno chiamate a Yahoo Finance, evitando rate limit.
 @app.get("/prices/{symbol}/latest", response_model=CandleOut)
 def get_latest_price(symbol: str, session: Session = Depends(get_session)):
     sym = symbol.upper().strip()
@@ -127,7 +130,7 @@ def get_latest_price(symbol: str, session: Session = Depends(get_session)):
             raise HTTPException(status_code=404, detail=f"no price found for {sym}")
     return candle
 
-
+#ritorna la lista delle candele giornaliere degli ultimi N giorni, con N compreso tra 1 e 365.
 @app.get("/prices/{symbol}/history", response_model=list[CandleOut])
 def get_price_history(
     symbol: str,
@@ -147,7 +150,7 @@ def get_price_history(
     candles.reverse()  # Ordine cronologico crescente
     return candles
 
-
+#ritorna la media dei prezzi di chiusura degli ultimi N giorni, con N compreso tra 1 e 365.
 @app.get("/prices/{symbol}/average", response_model=AveragePriceOut)
 def get_average_price(
     symbol: str,
