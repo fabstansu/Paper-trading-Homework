@@ -7,13 +7,12 @@ Piattaforma di trading basata su microservizi containerizzati.
 
 ## Avvio
 
-    Crea il file `.env` dal template:
+Crea il file `.env` dal template:
    ```bash
-   cp .env.example .env
+   cp .env.example .env     # è possibile modificare la password cambiando questo file
    ```
-   *(Su PowerShell: `Copy-Item .env.example .env`)*
 
-    Avvia tutti i container (microservizi e database):
+Avvia tutti i container (microservizi e database):
    ```bash
    docker compose up -d --build
    ```
@@ -25,7 +24,13 @@ Piattaforma di trading basata su microservizi containerizzati.
 * **Orders:** http://localhost:8004/docs
 
 ## Arresto
+
+ferma i container mantenendo i dati:
 ```bash
-docker compose down      # ferma i container mantenendo i dati
-docker compose down -v   # ferma i container e cancella i volumi
+docker compose down      
+```
+
+ferma i container e cancella i volumi:
+```bash
+docker compose down -v  
 ```
