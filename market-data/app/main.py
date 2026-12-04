@@ -1,13 +1,15 @@
+import asyncio
 import logging
 import time
-import httpx
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+
 import yfinance as yf
 from fastapi import Depends, FastAPI, HTTPException, Query
 from sqlalchemy import desc, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.config import PAUSE, USERS_ATTEMPTS, USERS_TIMEOUT, USERS_URL
 from app.db import Base, engine, get_session
 from app.models import DailyCandle, WatchlistItem
 from app.schemas import AveragePriceOut, CandleOut, RefreshOut, WatchlistIn, WatchlistOut
@@ -16,26 +18,32 @@ from app.users import verify_user_exists
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("market-data")
 
-Base.metadata.create_all(engine)
+REFRESH_INTERVAL_SECONDS = 24 * 60 * 60  # 24 ore
+last_fetched: dict[str, datetime] = {}
 
-app = FastAPI(title="market-data")
+Base.metadata.create_all(engine)
 
 
 def fetch_and_store_candles(symbol: str, session: Session, period: str = "45d") -> int:
     """Scarica le candele giornaliere OHLCV da Yahoo Finance e salva le nuove date in market_db."""
     sym = symbol.upper().strip()
+    now = datetime.now(timezone.utc)
+
     try:
         df = yf.Ticker(sym).history(period=period, interval="1d")
     except Exception as exc:
         logger.warning("yfinance error for %s: %s", sym, exc)
         existing = session.scalar(select(DailyCandle).where(DailyCandle.symbol == sym).limit(1))
         if existing is not None:
-            return 0  # Fallback sui dati già presenti in cache
+            # Evita richieste ripetute ravvicinate durante un disservizio (riprova dopo 1 ora)
+            last_fetched[sym] = now - timedelta(hours=23)
+            return 0
         raise HTTPException(status_code=503, detail=f"market provider error for {sym}")
 
     if df is None or df.empty:
         existing = session.scalar(select(DailyCandle).where(DailyCandle.symbol == sym).limit(1))
         if existing is not None:
+            last_fetched[sym] = now - timedelta(hours=23)  
             return 0
         raise HTTPException(status_code=404, detail=f"no market data found for symbol {sym}")
 
@@ -60,14 +68,57 @@ def fetch_and_store_candles(symbol: str, session: Session, period: str = "45d") 
             inserted += 1
 
     session.commit()
+    last_fetched[sym] = now
     return inserted
 
-#mi fornisce lo status del servizio: solo se è attivo o meno, senza fare altre operazioni
-@app.get("/health") 
+
+def refresh_tracked_symbols(session: Session) -> tuple[list[str], int]:
+    """Aggiorna tutti i simboli presenti in watchlist o già salvati in cache(sono presenti in daily_candles, ma NON in watchlist)."""
+    watchlist_syms = set(session.scalars(select(WatchlistItem.symbol).distinct()).all())
+    cached_syms = set(session.scalars(select(DailyCandle.symbol).distinct()).all())
+    symbols = sorted(watchlist_syms | cached_syms)
+
+    total_inserted = 0
+    for i, sym in enumerate(symbols):
+        if i > 0:
+            time.sleep(0.5)  # Pausa tra le chiamate per evitare rate limit su Yahoo Finance
+        total_inserted += fetch_and_store_candles(sym, session, period="5d")
+
+    return symbols, total_inserted
+
+
+async def periodic_refresh_loop():
+    """Task in background che aggiorna automaticamente i prezzi ogni 24 ore."""
+    await asyncio.sleep(5)  # Attende il completamento dell'avvio del servizio
+    while True:
+        try:
+            def _run_job():
+                with Session(engine) as session:
+                    return refresh_tracked_symbols(session)
+
+            symbols, inserted = await asyncio.to_thread(_run_job)
+            logger.info("Scheduled 24h refresh completato: symbols=%s, new_candles=%d", symbols, inserted)
+        except Exception as exc:
+            logger.error("Errore durante il refresh periodico: %s", exc)
+
+        await asyncio.sleep(REFRESH_INTERVAL_SECONDS)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    task = asyncio.create_task(periodic_refresh_loop())
+    yield
+    task.cancel()
+
+
+app = FastAPI(title="market-data", lifespan=lifespan)
+
+
+@app.get("/health")
 def health():
     return {"status": "ok"}
 
-#aggiunge un simbolo alla watchlist dell'utente, scaricando le candele giornaliere degli ultimi 45 giorni se non sono già presenti in cache.
+
 @app.post("/watchlist", response_model=WatchlistOut, status_code=201)
 def add_to_watchlist(data: WatchlistIn, session: Session = Depends(get_session)):
     email = data.email.lower()
@@ -87,7 +138,7 @@ def add_to_watchlist(data: WatchlistIn, session: Session = Depends(get_session))
     session.refresh(item)
     return item
 
-#controllo che l'utente esiste prima di ritornare la lista.
+
 @app.get("/watchlist/{email}", response_model=list[WatchlistOut])
 def get_watchlist(email: str, session: Session = Depends(get_session)):
     clean_email = email.lower()
@@ -99,8 +150,7 @@ def get_watchlist(email: str, session: Session = Depends(get_session)):
     )
     return session.scalars(stmt).all()
 
-#non controllo che l'utente esiste prima di rimuovere il simbolo dalla watchlist, perché non è necessario: 
-#se l'utente non esiste, non ci sarà alcun simbolo da rimuovere.
+
 @app.delete("/watchlist/{email}/{symbol}", status_code=204)
 def remove_from_watchlist(email: str, symbol: str, session: Session = Depends(get_session)):
     item = session.get(WatchlistItem, (email.lower(), symbol.upper().strip()))
@@ -110,8 +160,6 @@ def remove_from_watchlist(email: str, symbol: str, session: Session = Depends(ge
     session.commit()
 
 
-#ritorna l'ultima candela giornaliera disponibile per il simbolo richiesto. Se non è presente in cache, la scarica al volo.
-#questo è vantaggioso dato che così faccio meno chiamate a Yahoo Finance, evitando rate limit.
 @app.get("/prices/{symbol}/latest", response_model=CandleOut)
 def get_latest_price(symbol: str, session: Session = Depends(get_session)):
     sym = symbol.upper().strip()
@@ -122,15 +170,27 @@ def get_latest_price(symbol: str, session: Session = Depends(get_session)):
         .limit(1)
     )
     candle = session.scalar(stmt)
+    now = datetime.now(timezone.utc)
+    fetched_at = last_fetched.get(sym)
+    is_expired = (
+        fetched_at is None
+        or (now - fetched_at).total_seconds() >= REFRESH_INTERVAL_SECONDS
+    )
+
     if candle is None:
-        # Se il titolo non è ancora in cache, lo scarica al volo
+        # Titolo non ancora in cache: scarica subito lo storico recente
         fetch_and_store_candles(sym, session, period="45d")
         candle = session.scalar(stmt)
         if candle is None:
             raise HTTPException(status_code=404, detail=f"no price found for {sym}")
+    elif is_expired:
+        # Titolo già presente ma non verificato nelle ultime 24 ore: aggiorna con fallback su cache
+        fetch_and_store_candles(sym, session, period="5d")
+        candle = session.scalar(stmt)
+
     return candle
 
-#ritorna la lista delle candele giornaliere degli ultimi N giorni, con N compreso tra 1 e 365.
+
 @app.get("/prices/{symbol}/history", response_model=list[CandleOut])
 def get_price_history(
     symbol: str,
@@ -147,10 +207,10 @@ def get_price_history(
     candles = list(session.scalars(stmt).all())
     if not candles:
         raise HTTPException(status_code=404, detail=f"no historical data for {sym}")
-    candles.reverse()  # Ordine cronologico crescente
+    candles.reverse()
     return candles
 
-#ritorna la media dei prezzi di chiusura degli ultimi N giorni, con N compreso tra 1 e 365.
+
 @app.get("/prices/{symbol}/average", response_model=AveragePriceOut)
 def get_average_price(
     symbol: str,
@@ -178,12 +238,9 @@ def get_average_price(
         to_date=candles[0].trade_date,
     )
 
-#aggiorna i prezzi
+
 @app.post("/prices/refresh", response_model=RefreshOut)
 def refresh_all_prices(session: Session = Depends(get_session)):
-    """Simula l'aggiornamento giornaliero di tutti i simboli seguiti."""
-    symbols = list(session.scalars(select(WatchlistItem.symbol).distinct()).all())
-    total_inserted = 0
-    for sym in symbols:
-        total_inserted += fetch_and_store_candles(sym, session, period="5d")
+    """Forza manualmente l'aggiornamento di tutti i simboli seguiti o in cache."""
+    symbols, total_inserted = refresh_tracked_symbols(session)
     return RefreshOut(updated_symbols=symbols, new_candles_inserted=total_inserted)

@@ -1,0 +1,144 @@
+services:
+  users:
+    build: ./users
+    image: paper-trading-users:1.0
+    ports:
+      - "8001:8001"
+    environment:
+      DATABASE_URL: postgresql+psycopg://trading:${POSTGRES_PASSWORD}@db-users:5432/users_db
+      MARKET_DATA_URL: http://market-data:8002
+      PORTFOLIO_URL: http://portfolio:8003
+    depends_on:
+      db-users:
+        condition: service_healthy
+    networks:
+      - default
+      - users-db
+    restart: on-failure
+
+  market-data:
+    build: ./market-data
+    image: paper-trading-market-data:1.0
+    ports:
+      - "8002:8002"
+    environment:
+      DATABASE_URL: postgresql+psycopg://trading:${POSTGRES_PASSWORD}@db-market-data:5432/market_db
+      USERS_URL: http://users:8001
+    depends_on:
+      db-market-data:
+        condition: service_healthy
+    networks:
+      - default
+      - market-data-db
+    restart: on-failure
+
+  portfolio:
+    build: ./portfolio
+    image: paper-trading-portfolio:1.0
+    ports:
+      - "8003:8003"
+    environment:
+      DATABASE_URL: postgresql+psycopg://trading:${POSTGRES_PASSWORD}@db-portfolio:5432/portfolio_db
+      USERS_URL: http://users:8001
+    depends_on:
+      db-portfolio:
+        condition: service_healthy
+    networks:
+      - default
+      - portfolio-db
+    restart: on-failure
+
+  orders:
+    build: ./orders
+    image: paper-trading-orders:1.0
+    ports:
+      - "8004:8004"
+    environment:
+      DATABASE_URL: postgresql+psycopg://trading:${POSTGRES_PASSWORD}@db-orders:5432/orders_db
+      USERS_URL: http://users:8001
+      MARKET_DATA_URL: http://market-data:8002
+      PORTFOLIO_GRPC_TARGET: portfolio:50051
+    depends_on:
+      db-orders:
+        condition: service_healthy
+    networks:
+      - default
+      - orders-db
+    restart: on-failure
+
+  db-users:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: trading
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required variable POSTGRES_PASSWORD is missing a value}
+      POSTGRES_DB: users_db
+    volumes:
+      - users-data:/var/lib/postgresql/data
+    networks:
+      - users-db
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trading -d users_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  db-market-data:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: trading
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required variable POSTGRES_PASSWORD is missing a value}
+      POSTGRES_DB: market_db
+    volumes:
+      - market-data:/var/lib/postgresql/data
+    networks:
+      - market-data-db
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trading -d market_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  db-portfolio:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: trading
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required variable POSTGRES_PASSWORD is missing a value}
+      POSTGRES_DB: portfolio_db
+    volumes:
+      - portfolio-data:/var/lib/postgresql/data
+    networks:
+      - portfolio-db
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trading -d portfolio_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  db-orders:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: trading
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required variable POSTGRES_PASSWORD is missing a value}
+      POSTGRES_DB: orders_db
+    volumes:
+      - orders-data:/var/lib/postgresql/data
+    networks:
+      - orders-db
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trading -d orders_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+networks:
+  default:
+  users-db:
+  market-data-db:
+  portfolio-db:
+  orders-db:
+
+volumes:
+  users-data:
+  market-data:
+  portfolio-data:
+  orders-data:
